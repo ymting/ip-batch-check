@@ -1,0 +1,7 @@
+# 示例：一行一个节点分享链接（支持 vless / vmess / ss / trojan / hy2 / tuic）
+# 井号开头的注释行会自动忽略；你也可以直接传入 Clash 订阅 URL、.yaml 文件或裸 Clash 节点片段 (- {...})
+#
+# 示例格式（请替换为你的真实节点）：
+# vless://00000000-0000-0000-0000-000000000000@example.com:443?security=reality&sni=www.apple.com&fp=chrome&pbk=YOUR_KEY&sid=0123abcd&type=tcp#示例-Reality节点
+# hysteria2://password@example.com:8443/?sni=example.com&insecure=1#示例-HY2节点
+# ss://aes-256-gcm:password@example.com:8388#示例-SS节点

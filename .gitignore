@@ -1,0 +1,32 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# 第三方内核二进制（请从官方 Releases 自行下载，见 bin/README.md）
+bin/mihomo.exe
+bin/*.exe
+bin/*.zip
+bin/*.gz
+
+# 检测报告与排查日志（可能含出口 IP 与节点名，避免误提交）
+results/
+*.csv
+*.html
+*.log
+
+# 本地私有订阅与节点文件
+*.local.yaml
+*.local.yml
+sub.yaml
+sub.yml
+nodes.txt
+my_nodes.txt
+.env
+
+# 系统杂项
+.DS_Store
+Thumbs.db
+desktop.ini
