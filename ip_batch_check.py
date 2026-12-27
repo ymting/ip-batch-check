@@ -439,7 +439,8 @@ def parse_subscription_data(
     自动识别 Clash YAML、Base64 订阅或纯文本节点链接列表。
     返回：(proxies, proxy_groups)，保留策略组供链式前置（dialer-proxy）依赖解析。
     """
-    text = content.lstrip("\ufeff").strip()
+    # 剔除 UTF-8 BOM 与 Windows 控制台可能混入的 Ctrl+Z (\x1a)，避免末尾节点 YAML 解析丢失
+    text = content.lstrip("\ufeff").replace("\x1a", "").strip()
     if not text:
         return [], []
 
@@ -3676,11 +3677,76 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def read_interactive_paste() -> tuple[str, bool]:
+    """
+    交互式多行粘贴读取（替代 sys.stdin.read()，彻底避免 Windows 下 Ctrl+Z 阻塞/吃节点/EOF 崩溃）：
+    - 保留节点间的单个空行；
+    - 支持输入 END 回车，或在已有内容后连续按两次回车结束；
+    - 兼容用户习惯性输入 Ctrl+Z（同行 \x1a 会保留节点内容并立即结束，EOFError 会优雅收尾）。
+    返回：(粘贴的文本内容, 是否触发了 stdin EOF)。
+    """
+    print("请粘贴节点链接或 Clash YAML 内容：")
+    print("  （完成后在新一行输入 END 回车，或直接连按两次回车结束；无需按 Ctrl+Z）")
+    lines: list[str] = []
+    has_content = False
+    empty_streak = 0
+    hit_eof = False
+
+    while True:
+        try:
+            raw_line = input()
+        except EOFError:
+            hit_eof = True
+            break
+
+        # 兼容 Windows 控制台同行误按 Ctrl+Z：去掉 \x1a 保留有效节点内容后直接结束
+        if "\x1a" in raw_line:
+            cleaned = raw_line.replace("\x1a", "")
+            if cleaned.strip():
+                lines.append(cleaned)
+                has_content = True
+            break
+
+        stripped = raw_line.strip()
+        if stripped.upper() == "END":
+            break
+
+        if not stripped:
+            empty_streak += 1
+            if has_content and empty_streak >= 2:
+                break
+            lines.append(raw_line)
+        else:
+            empty_streak = 0
+            has_content = True
+            lines.append(raw_line)
+
+    # 移除末尾多余空行，避免干扰后续解析
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines), hit_eof
+
+
+def safe_prompt(prompt: str, default: str = "", eof_flag: list[bool] | None = None) -> str:
+    """交互式提问包装：若 stdin 已到达 EOF，则直接返回默认值，防止抛出 EOFError 闪退。"""
+    if eof_flag is not None and eof_flag[0]:
+        print(f"{prompt}{default}")
+        return default
+    try:
+        return input(prompt)
+    except EOFError:
+        if eof_flag is not None:
+            eof_flag[0] = True
+        print(default)
+        return default
+
+
 def main() -> int:
     parser = build_arg_parser()
     args = parser.parse_args()
 
     if args.interactive:
+        eof_flag = [False]
         print("================================================================")
         print("  Windows 批量节点 / Clash 订阅 IP 质量检测与测速工具")
         print("  内核: mihomo.exe (单实例隔离端口) + 系统 curl.exe (远端DNS)")
@@ -3699,7 +3765,7 @@ def main() -> int:
         print("  [1] 仅 IP 质量检测（含归属/风险分/解锁，不测速）")
         print("  [2] 完整检测：IP 质量 + 节点测速（推荐，含全部质量指标 + 速度）")
         print("  [3] 仅测速模式（快速，跳过归属/风险分/解锁，仅测连通+IP+速度）")
-        run_mode = input("请输入 1 / 2 / 3（默认 1）: ").strip() or "1"
+        run_mode = safe_prompt("请输入 1 / 2 / 3（默认 1）: ", "1", eof_flag).strip() or "1"
         if run_mode not in ("1", "2", "3"):
             print(f"[提示] 无效模式 '{run_mode}'，已按默认 [1] 仅 IP 质量检测处理。")
             run_mode = "1"
@@ -3712,51 +3778,54 @@ def main() -> int:
         print("请选择输入方式：")
         print("  [1] 输入 Clash 订阅 URL 或本地文件 (.yaml / .txt)")
         print("  [2] 直接粘贴多条节点链接 (vless/vmess/ss/trojan/hy2/tuic) 或 Clash 节点 (- {...})")
-        mode = input("请输入 1 或 2（默认 1）: ").strip() or "1"
+        mode = safe_prompt("请输入 1 或 2（默认 1）: ", "1", eof_flag).strip() or "1"
         if mode == "2":
-            print("请粘贴节点链接或 Clash YAML 内容，完成后按 Ctrl+Z 并回车：")
-            raw_content = sys.stdin.read()
+            raw_content, paste_eof = read_interactive_paste()
+            if paste_eof:
+                eof_flag[0] = True
+                print("[提示] 检测到输入结束(EOF)，后续筛选/参数将直接采用默认值开始检测。")
             source_label = "stdin"
+            print(f"[已接收粘贴内容] 共 {len([ln for ln in raw_content.splitlines() if ln.strip()])} 行有效内容，继续设置参数...")
         else:
-            src = input("请粘贴订阅 URL 或拖拽本地文件到此窗口后回车: ").strip().strip('"').strip("'")
+            src = safe_prompt("请粘贴订阅 URL 或拖拽本地文件到此窗口后回车: ", "", eof_flag).strip().strip('"').strip("'")
             if not src:
                 print("[错误] 未输入订阅地址或文件路径。", file=sys.stderr)
                 return 1
-            args.sub_proxy = input("拉取订阅用代理（留空直连，如 http://127.0.0.1:7890）: ").strip()
+            args.sub_proxy = safe_prompt("拉取订阅用代理（留空直连，如 http://127.0.0.1:7890）: ", "", eof_flag).strip()
             raw_content = load_source_content(src, sub_proxy=args.sub_proxy)
             source_label = mask_url(src)
-        args.include = input("包含过滤关键词（如 香港|SG|日本，留空测全部）: ").strip()
-        args.exclude = input("额外排除关键词（已默认排除流量/到期/官网节点，留空跳过）: ").strip()
+        args.include = safe_prompt("包含过滤关键词（如 香港|SG|日本，留空测全部）: ", "", eof_flag).strip()
+        args.exclude = safe_prompt("额外排除关键词（已默认排除流量/到期/官网节点，留空跳过）: ", "", eof_flag).strip()
         if run_mode == "3":
             args.dual = False
         else:
-            args.dual = input("是否双栈检测 IPv4+IPv6？(y/N): ").strip().lower() == "y"
+            args.dual = safe_prompt("是否双栈检测 IPv4+IPv6？(y/N): ", "N", eof_flag).strip().lower() == "y"
         if run_mode in ("2", "3"):
-            sb_raw = input("单节点测速下载大小 MB（1~200，默认 20）: ").strip()
+            sb_raw = safe_prompt("单节点测速下载大小 MB（1~200，默认 20）: ", "", eof_flag).strip()
             if sb_raw:
                 if sb_raw.isdigit() and 1 <= int(sb_raw) <= 200:
                     args.speed_bytes = int(sb_raw)
                 else:
                     print(f"[提示] 测速大小 '{sb_raw}' 无效或越界（1~200），已使用默认值 20 MB。")
                     args.speed_bytes = 20
-            st_raw = input("单节点测速超时秒数（3~120，默认 10）: ").strip()
+            st_raw = safe_prompt("单节点测速超时秒数（3~120，默认 10）: ", "", eof_flag).strip()
             if st_raw:
                 if st_raw.isdigit() and 3 <= int(st_raw) <= 120:
                     args.speed_timeout = int(st_raw)
                 else:
                     print(f"[提示] 测速超时 '{st_raw}' 无效或越界（3~120），已使用默认值 10 秒。")
                     args.speed_timeout = 10
-            sc_raw = input("测速并发数（1~10，默认 2；300M 宽带推荐 2，测极限峰值填 1）: ").strip()
+            sc_raw = safe_prompt("测速并发数（1~10，默认 2；300M 宽带推荐 2，测极限峰值填 1）: ", "", eof_flag).strip()
             if sc_raw:
                 if sc_raw.isdigit() and 1 <= int(sc_raw) <= 10:
                     args.speed_concurrency = int(sc_raw)
                 else:
                     print(f"[提示] 测速并发 '{sc_raw}' 无效或越界（1~10），已使用默认值 2。")
                     args.speed_concurrency = 2
-        conc_raw = input("并发数（默认 20）: ").strip()
+        conc_raw = safe_prompt("并发数（默认 20）: ", "", eof_flag).strip()
         args.concurrency = int(conc_raw) if conc_raw.isdigit() and int(conc_raw) > 0 else 20
     elif args.stdin:
-        print("请粘贴节点链接或 Clash YAML 内容，完成后按 Ctrl+Z 并回车：")
+        print("请粘贴节点链接或 Clash YAML 内容；手动粘贴请先回车换行，再按 Ctrl+Z 并回车：")
         raw_content = sys.stdin.read()
         source_label = "stdin"
     elif args.input:
